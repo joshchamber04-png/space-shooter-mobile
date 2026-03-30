@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Stellar Vanguard: Mobile Elite</title>
+    <style>
+        body { margin: 0; background: #000; overflow: hidden; font-family: 'Courier New', Courier, monospace; color: white; user-select: none; touch-action: none; }
+        canvas { display: block; }
+        
+        /* UI Styling */
+        #ui { position: absolute; top: 15px; left: 15px; pointer-events: none; width: calc(100% - 30px); z-index: 10; }
+        #stats { font-size: 14px; font-weight: bold; display: flex; justify-content: space-between; align-items: flex-start; }
+        .bar-container { width: 100px; height: 10px; background: #222; border: 1px solid #444; margin-top: 4px; }
+        .bar-fill { height: 100%; transition: width 0.3s; }
+        #hp-fill { background: linear-gradient(90deg, #800, #f22); width: 100%; }
+        #shield-fill { background: linear-gradient(90deg, #004, #0cf); width: 100%; }
+
+        /* Mobile Controls */
+        .touch-zone { position: absolute; bottom: 30px; width: 100px; height: 100px; background: rgba(0, 240, 255, 0.1); border: 2px solid rgba(0, 240, 255, 0.3); border-radius: 50%; z-index: 20; }
+        #joystick-zone { left: 25px; }
+        #fire-zone { right: 25px; display: flex; justify-content: center; align-items: center; font-weight: bold; color: #0cf; text-shadow: 0 0 10px #0cf; }
+        #stick { width: 34px; height: 34px; background: #0cf; border-radius: 50%; position: absolute; top: 33px; left: 33px; pointer-events: none; box-shadow: 0 0 15px #0cf; }
+
+        /* Overlays */
+        #overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.9); display: flex; flex-direction: column; justify-content: center; align-items: center; display: none; z-index: 100; text-align: center; }
+        .btn { padding: 15px 40px; background: #0cf; color: #000; border: none; cursor: pointer; font-weight: bold; font-size: 20px; box-shadow: 0 0 20px #0cf; }
+        #powerup-notify { position: absolute; top: 100px; left: 50%; transform: translateX(-50%); color: #0cf; font-weight: bold; opacity: 0; transition: opacity 0.5s; z-index: 5; text-shadow: 0 0 10px #0cf; }
+    </style>
+</head>
+<body>
+    <div id="ui">
+        <div id="stats">
+            <div>SCORE: <span id="scoreText">0</span><br>LVL: <span id="lvlText">1</span></div>
+            <div style="display:flex; flex-direction: column; gap: 8px;">
+                <div>HULL<div class="bar-container"><div id="hp-fill" class="bar-fill"></div></div></div>
+                <div>SHIELD<div class="bar-container"><div id="shield-fill" class="bar-fill"></div></div></div>
+            </div>
+        </div>
+    </div>
+
+    <div id="powerup-notify">SYSTEM UPGRADE</div>
+
+    <div id="joystick-zone" class="touch-zone"><div id="stick"></div></div>
+    <div id="fire-zone" class="touch-zone">FIRE</div>
+
+    <div id="overlay">
+        <h1 style="color: #f22; font-size: 40px;">CRITICAL FAILURE</h1>
+        <p id="finalScore" style="font-size: 20px; margin-bottom: 20px;">SCORE: 0</p>
+        <button class="btn" onclick="resetGame()">REBOOT</button>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+<script>
+    const canvas = document.getElementById("gameCanvas");
+    const ctx = canvas.getContext("2d");
+    const stick = document.getElementById("stick");
+    const joystickZone = document.getElementById("joystick-zone");
+    const notify = document.getElementById("powerup-notify");
+
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+
+    let score = 0, level = 1, gameActive = true, shake = 0;
+    let player = { x: canvas.width/2, y: canvas.height-150, w: 35, h: 35, hp: 100, shield: 100, speed: 7, weaponLevel: 1 };
+    let bullets = [], enemies = [], powerups = [], stars = [], particles = [];
+    
+    let moveDir = { x: 0, y: 0 };
+    let isFiring = false;
+
+    // --- INITIALIZE STARFIELD ---
+    function initStars() {
+        stars = [];
+        for(let i=0; i<80; i++) {
+            stars.push({ x: Math.random()*canvas.width, y: Math.random()*canvas.height, s: Math.random()*2 + 0.5, opacity: Math.random() });
+        }
+    }
+
+    // --- MOBILE TOUCH LOGIC ---
+    joystickZone.addEventListener("touchstart", (e) => handleStick(e), {passive: false});
+    joystickZone.addEventListener("touchmove", (e) => handleStick(e), {passive: false});
+    joystickZone.addEventListener("touchend", () => {
+        moveDir = { x: 0, y: 0 };
+        stick.style.transform = `translate(0px, 0px)`;
+    });
+
+    document.getElementById("fire-zone").addEventListener("touchstart", (e) => { e.preventDefault(); isFiring = true; });
+    document.getElementById("fire-zone").addEventListener("touchend", (e) => { e.preventDefault(); isFiring = false; });
+
+    function handleStick(e) {
+        e.preventDefault();
+        const touch = e.touches[0];
+        const rect = joystickZone.getBoundingClientRect();
+        const centerX = rect.left + rect.width / 2;
+        const centerY = rect.top + rect.height / 2;
+        let dx = touch.clientX - centerX;
+        let dy = touch.clientY - centerY;
+        const dist = Math.min(Math.sqrt(dx*dx + dy*dy), 40);
+        const angle = Math.atan2(dy, dx);
+        moveDir.x = (Math.cos(angle) * dist) / 40;
+        moveDir.y = (Math.sin(angle) * dist) / 40;
+        stick.style.transform = `translate(${moveDir.x * 33}px, ${moveDir.y * 33}px)`;
+    }
+
+    class Particle {
+        constructor(x, y, color) {
+            this.x = x; this.y = y;
+            this.vx = (Math.random() - 0.5) * 8;
+            this.vy = (Math.random() - 0.5) * 8;
+            this.life = 1.0; this.color = color;
+        }
+        update() { this.x += this.vx; this.y += this.vy; this.life -= 0.03; }
+        draw() {
+            ctx.globalAlpha = this.life;
+            ctx.fillStyle = this.color;
+            ctx.fillRect(this.x, this.y, 3, 3);
+            ctx.globalAlpha = 1;
+        }
+    }
+
+    function spawnEnemy() {
+        if (!gameActive) return;
+        enemies.push({ 
+            x: Math.random()*(canvas.width-30), y: -50, w: 30, h: 30, 
+            hp: 1, speed: 2 + level*0.2, color: Math.random() > 0.8 ? '#ff0' : '#f44' 
+        });
+    }
+    setInterval(spawnEnemy, 1000);
+
+    function update() {
+        if (!gameActive) return;
+
+        player.x += moveDir.x * player.speed;
+        player.y += moveDir.y * player.speed;
+        player.x = Math.max(0, Math.min(canvas.width - player.w, player.x));
+        player.y = Math.max(0, Math.min(canvas.height - player.h, player.y));
+
+        if (isFiring && (bullets.length === 0 || bullets[bullets.length-1].y < player.y - 120)) {
+            bullets.push({ x: player.x + player.w/2 - 2, y: player.y, w: 4, h: 14, c: '#0cf' });
+            if(player.weaponLevel >= 2) {
+                bullets.push({ x: player.x - 5, y: player.y + 10, w: 4, h: 14, c: '#0cf' });
+                bullets.push({ x: player.x + player.w + 1, y: player.y + 10, w: 4, h: 14, c: '#0cf' });
+            }
+        }
+
+        if (player.shield < 100) player.shield += 0.04;
+
+        bullets.forEach((b, i) => { b.y -= 12; if (b.y < -50) bullets.splice(i, 1); });
+
+        enemies.forEach((en, ei) => {
+            en.y += en.speed;
+            if (player.x < en.x + en.w && player.x + player.w > en.x && player.y < en.y + en.h && player.y + player.h > en.y) {
+                shake = 15;
+                if (player.shield > 0) player.shield -= 40; else player.hp -= 25;
+                enemies.splice(ei, 1);
+            }
+            bullets.forEach((b, bi) => {
+                if (b.x < en.x + en.w && b.x + b.w > en.x && b.y < en.y + en.h && b.y + b.h > en.y) {
+                    score += 20;
+                    for(let j=0; j<8; j++) particles.push(new Particle(en.x + en.w/2, en.y + en.h/2, en.color));
+                    if(Math.random() > 0.92) powerups.push({x: en.x, y: en.y, w: 20, h: 20});
+                    enemies.splice(ei, 1);
+                    bullets.splice(bi, 1);
+                }
+            });
+            if (en.y > canvas.height) enemies.splice(ei, 1);
+        });
+
+        powerups.forEach((p, pi) => {
+            p.y += 2;
+            if (player.x < p.x + p.w && player.x + player.w > p.x && player.y < p.y + p.h && player.y + player.h > p.y) {
+                player.weaponLevel++;
+                notify.style.opacity = 1; setTimeout(() => notify.style.opacity = 0, 1500);
+                powerups.splice(pi, 1);
+            }
+        });
+
+        particles.forEach((p, i) => { p.update(); if (p.life <= 0) particles.splice(i, 1); });
+        stars.forEach(s => { s.y += s.s; if (s.y > canvas.height) s.y = 0; });
+
+        document.getElementById("hp-fill").style.width = player.hp + "%";
+        document.getElementById("shield-fill").style.width = player.shield + "%";
+        document.getElementById("scoreText").innerText = score;
+        document.getElementById("lvlText").innerText = Math.floor(score/1000) + 1;
+        
+        if (player.hp <= 0) {
+            gameActive = false;
+            document.getElementById("overlay").style.display = "flex";
+            document.getElementById("finalScore").innerText = "FINAL SCORE: " + score;
+        }
+        if (shake > 0) shake *= 0.9;
+    }
+
+    function draw() {
+        ctx.save();
+        if (shake > 1) ctx.translate(Math.random()*shake - shake/2, Math.random()*shake - shake/2);
+        
+        ctx.fillStyle = "#000";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        // Parallax Stars
+        ctx.fillStyle = "#fff";
+        stars.forEach(s => {
+            ctx.globalAlpha = s.opacity;
+            ctx.fillRect(s.x, s.y, s.s, s.s);
+        });
+        ctx.globalAlpha = 1;
+
+        // Player Ship
+        ctx.shadowBlur = 15; ctx.shadowColor = "#0cf";
+        ctx.fillStyle = "#0cf";
+        ctx.beginPath();
+        ctx.moveTo(player.x + player.w/2, player.y);
+        ctx.lineTo(player.x, player.y + player.h);
+        ctx.lineTo(player.x + player.w, player.y + player.h);
+        ctx.fill();
+        
+        // Engine Flame
+        ctx.fillStyle = Math.random() > 0.5 ? "#f80" : "#f40";
+        ctx.fillRect(player.x + player.w/2 - 5, player.y + player.h, 10, 5 + Math.random()*10);
+        ctx.shadowBlur = 0;
+
+        // Bullets
+        bullets.forEach(b => {
+            ctx.fillStyle = b.c;
+            ctx.fillRect(b.x, b.y, b.w, b.h);
+        });
+
+        // Enemies
+        enemies.forEach(en => {
+            ctx.fillStyle = en.color;
+            ctx.shadowBlur = 10; ctx.shadowColor = en.color;
+            ctx.fillRect(en.x, en.y, en.w, en.h);
+        });
+        ctx.shadowBlur = 0;
+
+        powerups.forEach(p => { ctx.fillStyle = "#f0f"; ctx.fillRect(p.x, p.y, p.w, p.h); ctx.strokeStyle="#fff"; ctx.strokeRect(p.x, p.y, p.w, p.h); });
+        particles.forEach(p => p.draw());
+
+        ctx.restore();
+        update();
+        requestAnimationFrame(draw);
+    }
+
+    function resetGame() {
+        player.hp = 100; player.shield = 100; player.weaponLevel = 1;
+        score = 0; enemies = []; bullets = []; powerups = []; particles = [];
+        gameActive = true;
+        document.getElementById("overlay").style.display = "none";
+    }
+
+    initStars();
+    draw();
+</script>
+</body>
+</html>
